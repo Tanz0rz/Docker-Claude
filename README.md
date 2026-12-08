@@ -297,7 +297,7 @@ Sections 3 and 4 describe the mechanism; this is the concrete tree this repo shi
 Run it once per machine:
 
 ```
-./shared-tree.sh          # ~3 GB and a good few minutes; over half of it is browsers
+./shared-tree.sh          # ~5 GB and a good few minutes; browsers and torch are most of it
 ```
 
 **The constraint that shapes it.** The image is Debian 12 (glibc 2.36); your host almost certainly isn't — this was written on Arch with glibc 2.44. A binary bind-mounted from the host's `/usr/bin` therefore *cannot run in the container*: it is linked against a newer glibc and libraries Debian 12 doesn't ship. The failure is a bare `version 'GLIBC_2.38' not found`, or a missing `.so`, well away from anything that names the cause. So nothing in the tree is copied from the host's package manager. Every piece is one of:
@@ -317,7 +317,7 @@ Run it once per machine:
 | `~/opt/docker-claude/ffmpeg` | `/opt/dc/ffmpeg` | static ffmpeg 7.x |
 | `~/opt/docker-claude/browsers` | `/opt/dc/browsers` | Playwright's Chromium + Firefox, Puppeteer's Chrome + chromedriver |
 | `~/opt/docker-claude/node` | `/opt/dc/node` | `playwright`, `@playwright/test`, `puppeteer` |
-| `~/opt/docker-claude/python` | `/opt/dc/python` | `playwright`, `selenium`, `pytest`, `ruff` (cp311, matching the image's python3) |
+| `~/opt/docker-claude/python` | `/opt/dc/python` | `playwright`, `selenium`, `pytest`, `ruff`, `yt-dlp`; RapidOCR (`rapidocr_onnxruntime`, onnxruntime, headless OpenCV), numpy, Pillow; CPU torch + torchaudio, speechbrain, silero-vad. cp311, matching the image's python3, which sees all of it through `PYTHONPATH` |
 | `~/opt/docker-claude/go`, `gotools` | `/opt/dc/go`, `/opt/dc/gotools` | Go toolchain; golangci-lint, staticcheck, goimports, dlv, gotestsum |
 | `~/opt/docker-claude/haxe`, `neko`, `hashlink` | `/opt/dc/…` | Haxe, Neko, a HashLink build with its hdlls |
 | `~/opt/docker-claude/haxelib` | `/opt/dc/haxelib` | the HaxeFlixel and Heaps stacks — **read-write**, so `haxelib install` works |

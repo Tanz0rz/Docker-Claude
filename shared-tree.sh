@@ -102,19 +102,64 @@ builder "$BUILDER_NODE" '
   chown -R '"$UID_GID"' /shared/node /shared/browsers
 '
 
-say "Python: playwright, selenium, pytest, ruff"
-# Built against cp311 to match the image's Debian python3. pip --target writes
-# console scripts whose shebang is the *builder's* interpreter path
-# (/usr/local/bin/python3.11), which does not exist in the image — rewrite them
-# to env python3 or every one of them fails with "bad interpreter".
+say "Python: playwright, selenium, pytest, ruff, yt-dlp, OCR + vision + voice"
+# Built against cp311 to match the image's Debian python3, and reached through
+# container-env's PYTHONPATH=/opt/dc/python, so the image's plain `python3` sees
+# every package here, and the console scripts in bin/ are on PATH.
+#
+# Beyond the test/browser tools, this holds the OCR, image-matching and
+# speaker-recognition stack (RapidOCR, numpy/Pillow, torch + speechbrain +
+# silero-vad) plus yt-dlp. Projects that need these call `python3` and expect
+# the imports to resolve (melee-tournament-finder's dev-container gate does).
+# Before this they lived in ~/.local on the home volume: invisible to a fresh
+# volume, and lost whenever the volume was rebuilt.
+#
+# Installed into a throwaway venv in stages, then copied out, rather than with
+# pip --target, because the stages must resolve against each other and
+# --target ignores what an earlier --target run installed:
+#   1. torch/torchaudio from the CPU index FIRST. speechbrain and silero-vad
+#      depend on torch; pulled from PyPI instead it is the CUDA build plus
+#      ~3.7 GB of nvidia-* wheels that never run in here.
+#   2. Everything else from PyPI. torch is already satisfied, so it stays CPU.
+#   3. rapidocr-onnxruntime with --no-deps: it requires the GUI `opencv-python`
+#      (headless is installed instead, which needs no libGL/X) and its pins
+#      fight current onnxruntime. Its real deps are named in stage 2.
+#
+# The venv's console scripts carry the builder's venv interpreter as their
+# shebang, which does not exist in the image. Rewrite them to env python3 or
+# every one fails with "bad interpreter".
 rm -rf "$SHARED/python"; mkdir -p "$SHARED/python"
 builder "$BUILDER_PY" '
-  pip install --quiet --target /shared/python playwright selenium pytest pytest-asyncio ruff
+  python -m venv /tmp/v
+  pip=/tmp/v/bin/pip
+  $pip install --quiet --upgrade pip
+  $pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+  $pip install --quiet \
+    playwright selenium pytest pytest-asyncio ruff yt-dlp \
+    numpy pillow onnxruntime opencv-python-headless pyclipper shapely pyyaml six tqdm \
+    speechbrain silero-vad soundfile
+  $pip install --quiet --no-deps rapidocr-onnxruntime==1.4.4
+  # Fail the build here, not in a session later, if the CUDA build crept in or
+  # an import is broken.
+  /tmp/v/bin/python -c "import torch, sys; sys.exit(0 if torch.version.cuda is None else \"torch is the CUDA build\")"
+  /tmp/v/bin/python -c "import rapidocr_onnxruntime, cv2, numpy, PIL, speechbrain, silero_vad, torchaudio, yt_dlp"
+  site=/tmp/v/lib/python3.11/site-packages
+  cp -a "$site"/. /shared/python/
+  # pip/setuptools belong to the venv, not the tree; .pth files are only read
+  # in site dirs, never on PYTHONPATH, so they would be dead weight.
+  rm -rf /shared/python/pip /shared/python/pip-*.dist-info \
+         /shared/python/setuptools /shared/python/setuptools-*.dist-info \
+         /shared/python/_distutils_hack /shared/python/*.pth
+  mkdir -p /shared/python/bin
+  for f in /tmp/v/bin/*; do
+    case "$(basename "$f")" in python*|pip*|activate*|Activate*) continue ;; esac
+    cp -a "$f" /shared/python/bin/
+  done
   # Text console scripts only: ruff ships a native binary in bin/, which sed
   # would happily corrupt if its first bytes ever matched.
   for f in /shared/python/bin/*; do
     head -c2 "$f" | grep -q "^#!" || continue
-    sed -i "1s|^#!/usr/local/bin/python3\.11$|#!/usr/bin/env python3|" "$f"
+    sed -i "1s|^#!/tmp/v/bin/python[0-9.]*$|#!/usr/bin/env python3|" "$f"
   done
   chown -R '"$UID_GID"' /shared/python
 '
