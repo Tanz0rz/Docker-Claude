@@ -507,7 +507,19 @@ fi
 echo "  Update:      $LAUNCHER --update   pulls the latest source + releases, rebuilds"
 echo "──────────────────────────────────────────────────────────────"
 
-$RUNTIME run --rm -it \
+# Allocate a pseudo-TTY only when stdin is a real terminal. Interactive launches
+# (cclaude / ccodex / copencode from a shell) get the full TUI (-it). Headless
+# launches — e.g. a systemd service running `copencode run …` via nohup — have no
+# TTY on stdin, and `docker run -t` there aborts with "cannot attach stdin to a
+# TTY-enabled container because stdin is not a terminal". -i alone keeps stdin
+# attached without a pseudo-TTY, which is all the non-interactive `run` path needs.
+if [ -t 0 ]; then
+  TTY_FLAGS=(-it)
+else
+  TTY_FLAGS=(-i)
+fi
+
+$RUNTIME run --rm "${TTY_FLAGS[@]}" \
   --network=bridge \
   -w "$WORKSPACE_PATH" \
   "${RUNTIME_FLAGS[@]}" \
