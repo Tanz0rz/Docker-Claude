@@ -1,3 +1,33 @@
+# Current upstream git, built from source. Debian 12 ships 2.39, and gh's apt
+# package depends on that one, so it stays installed; this build goes into
+# /usr/local, which is ahead of /usr/bin on PATH. sysconfdir=/etc keeps
+# /etc/gitconfig as the system config both copies read. NO_RUST skips the
+# optional Rust parts (2.56 builds them by default and needs cargo for
+# it); Git 3.0 makes Rust mandatory, so that bump will need a Rust toolchain here.
+#
+# Pin the version so builds are reproducible; bump it to the latest tag on
+# https://www.kernel.org/pub/software/scm/git/ to update.
+FROM node:22-slim AS git-build
+ARG GIT_VERSION=2.56.1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    curl \
+    libcurl4-openssl-dev \
+    libexpat1-dev \
+    libpcre2-dev \
+    libssl-dev \
+    xz-utils \
+    zlib1g-dev \
+  && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://www.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
+    | tar -xJ -C /tmp \
+  && make -C "/tmp/git-${GIT_VERSION}" -j"$(nproc)" \
+       prefix=/usr/local sysconfdir=/etc \
+       USE_LIBPCRE2=1 NO_TCLTK=1 NO_GETTEXT=1 NO_RUST=1 \
+       DESTDIR=/out install \
+  && /out/usr/local/bin/git --version
+
 FROM node:22-slim
 
 # Base tooling only. Language toolchains, engines, browsers and the like are
@@ -154,6 +184,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 RUN userdel -r node && useradd -m -s /bin/bash -u 1000 claude
+
+# The source-built git (see the git-build stage). Copied this late so a version
+# bump doesn't rebuild the library layers above. Its runtime libraries (libcurl,
+# expat, pcre2, zlib, openssl) are already here via curl, python3 and Debian's git.
+COPY --from=git-build /out/usr/local /usr/local
 
 # Trust all /workspace paths so mounted repos work regardless of UID mismatch
 # Use gh CLI as git credential helper (host gh config is mounted read-only)
