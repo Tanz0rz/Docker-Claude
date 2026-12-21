@@ -435,8 +435,11 @@ ENV_FLAGS+=(-e "CONTAINER_ENV=$CONTAINER_ENV")
 for _tv in TERM TERM_PROGRAM TERM_PROGRAM_VERSION COLORTERM; do
   [ -n "${!_tv:-}" ] && ENV_FLAGS+=(-e "$_tv=${!_tv}")
 done
-[ -n "${ANTHROPIC_API_KEY:-}" ] && ENV_FLAGS+=(-e "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY")
-[ -n "${OPENAI_API_KEY:-}" ] && ENV_FLAGS+=(-e "OPENAI_API_KEY=$OPENAI_API_KEY")
+# Secrets go by name only (-e NAME): the runtime reads the value from its own
+# environment, so it never appears in the docker/podman argv, which any local
+# user can read with ps or /proc/<pid>/cmdline for as long as the session runs.
+[ -n "${ANTHROPIC_API_KEY:-}" ] && export ANTHROPIC_API_KEY && ENV_FLAGS+=(-e ANTHROPIC_API_KEY)
+[ -n "${OPENAI_API_KEY:-}" ] && export OPENAI_API_KEY && ENV_FLAGS+=(-e OPENAI_API_KEY)
 [ -n "${CLAUDE_CODE_USE_BEDROCK:-}" ] && ENV_FLAGS+=(-e "CLAUDE_CODE_USE_BEDROCK=$CLAUDE_CODE_USE_BEDROCK")
 [ -n "${CLAUDE_CODE_USE_VERTEX:-}" ] && ENV_FLAGS+=(-e "CLAUDE_CODE_USE_VERTEX=$CLAUDE_CODE_USE_VERTEX")
 # Forward gh auth token so gh works even when the host stores tokens in a
@@ -444,9 +447,11 @@ done
 # inside the container. Withheld when GIT_ACCESS is off.
 if [ "$GIT_ACCESS" = true ]; then
   if [ -z "${GH_TOKEN:-}" ] && command -v gh &>/dev/null && gh auth token &>/dev/null; then
-    ENV_FLAGS+=(-e "GH_TOKEN=$(gh auth token)")
-  elif [ -n "${GH_TOKEN:-}" ]; then
-    ENV_FLAGS+=(-e "GH_TOKEN=$GH_TOKEN")
+    GH_TOKEN="$(gh auth token)"
+  fi
+  if [ -n "${GH_TOKEN:-}" ]; then
+    export GH_TOKEN
+    ENV_FLAGS+=(-e GH_TOKEN)
   fi
 fi
 
