@@ -257,18 +257,20 @@ REM downloading a dependency the host already has. Format: /path:ro;/other:rw
 set ENV_FLAGS=!ENV_FLAGS! -e "CONTAINER_MOUNTS=!EXTRA_MOUNT_SPECS!"
 REM ...and the container-env lines as KEY=V;KEY2=V, applied by the entrypoint.
 set ENV_FLAGS=!ENV_FLAGS! -e "CONTAINER_ENV=!CONTAINER_ENV!"
-if defined ANTHROPIC_API_KEY set ENV_FLAGS=!ENV_FLAGS! -e ANTHROPIC_API_KEY=%ANTHROPIC_API_KEY%
-if defined OPENAI_API_KEY set ENV_FLAGS=!ENV_FLAGS! -e OPENAI_API_KEY=%OPENAI_API_KEY%
+REM Secrets go by name only (-e NAME): the runtime reads the value from its own
+REM environment, so it never appears in the docker/podman command line, which
+REM other processes can read for as long as the session runs.
+if defined ANTHROPIC_API_KEY set ENV_FLAGS=!ENV_FLAGS! -e ANTHROPIC_API_KEY
+if defined OPENAI_API_KEY set ENV_FLAGS=!ENV_FLAGS! -e OPENAI_API_KEY
 
 REM Forward gh auth token so gh works even when the host stores tokens in the
 REM Windows Credential Manager, which isn't available inside the container.
 REM Withheld when GIT_ACCESS is off.
 if defined GIT_ACCESS_ON (
-    if defined GH_TOKEN (
-        set ENV_FLAGS=!ENV_FLAGS! -e GH_TOKEN=!GH_TOKEN!
-    ) else (
-        where gh >nul 2>nul && for /f "delims=" %%T in ('gh auth token 2^>nul') do set ENV_FLAGS=!ENV_FLAGS! -e GH_TOKEN=%%T
+    if not defined GH_TOKEN (
+        where gh >nul 2>nul && for /f "delims=" %%T in ('gh auth token 2^>nul') do set "GH_TOKEN=%%T"
     )
+    if defined GH_TOKEN set ENV_FLAGS=!ENV_FLAGS! -e GH_TOKEN
 )
 
 REM Runtime-specific flags.
