@@ -152,6 +152,28 @@ docker run --rm -u 0 --entrypoint chown -v claude-home:/home/claude \
   claude-code -R 1000:1000 /home/claude
 ```
 
+## Startup time
+
+A launch should reach the agent in about a second, host-side checks included. The entrypoint keeps its work small on purpose: it never walks a large tree on a normal start. Two things are easy to make slow again:
+
+- **Walking the home volume or the mounts.** The home volume collects every tool cache (uv, npm, Go modules) and runs to hundreds of thousands of files; the container-mounts trees add more. A `find` over them costs seconds with a warm cache and over a minute with a cold one, so the ownership sweep runs once per volume (see above) and the setuid strip happens in the image at build time. Anything that needs to scan files belongs in the `Containerfile`, or behind a stamp like the ownership one.
+- **The network.** `ssh-keyscan github.com` runs only when the `known_hosts` copied from the host lacks github.com.
+
+The first launch on a volume without the `~/.docker-claude-ownership` stamp does the full sweep and takes several seconds; later ones don't. If every launch is slow, check that the image carries the current entrypoint (an old image keeps the old one, see [Updating](#updating)):
+
+```
+docker run --rm --entrypoint grep claude-code -c docker-claude-ownership /usr/local/bin/entrypoint.sh   # 1 = current
+```
+
+To see where the time goes, run the entrypoint traced, with the same mounts as the launcher:
+
+```
+docker run --rm -v claude-home:/home/claude --entrypoint bash claude-code \
+  -c 'PS4="+ \$EPOCHREALTIME \$LINENO: "; set -x; source /usr/local/bin/entrypoint.sh --version'
+```
+
+`PS4` is set inside the shell because bash ignores an inherited one when running as root.
+
 ## Managing dependencies
 
 > The `cclaude`, `ccodex` and `copencode` commands are the launchers installed by the [one-line installer](#quick-start) (or set up manually per the OS guide). All wrap this repo's `run.sh` / `run.bat`, with `ccodex` and `copencode` setting `AGENT=codex` / `AGENT=opencode`.
@@ -383,6 +405,22 @@ The checkout is only ever *fast-forwarded*, and only when it is clean and tracks
 an upstream branch — a working clone with local commits or uncommitted edits is
 built as it stands, never rewound. Whichever happens is printed at launch, so
 "did not update" is never silent.
+
+`could not be fast-forwarded` means the checkout and its upstream have diverged.
+The usual cause is a commit that reached the checkout before it was rewritten
+upstream (an amended author email, a rebase): the same change exists twice under
+different hashes, and the rebuild quietly keeps the old source. List the
+checkout's own commits, each marked `-` if upstream already has an equivalent
+change and `+` if it does not:
+
+```
+git -C ~/.local/share/docker-claude fetch
+git -C ~/.local/share/docker-claude cherry -v origin/main
+```
+
+If every line is `-`, nothing is lost by moving the checkout onto upstream with
+`git -C ~/.local/share/docker-claude reset --hard origin/main` and run
+`--update` again.
 
 To pin a specific version instead, bump the relevant build arg in the
 `Containerfile`, then force a rebuild:
