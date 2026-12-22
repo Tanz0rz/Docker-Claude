@@ -263,6 +263,21 @@ LABEL docker-claude.agent.claude="1" \
 # ignored.
 ENV PATH="${PATH}:/home/claude/.local/bin:/home/claude/.cargo/bin"
 
+# Harden: lock the root account and strip setuid/setgid bits from every binary
+# in the image (su, passwd, mount, ...) except gosu, which the entrypoint needs
+# for its drop to the claude user. Done here rather than in the entrypoint
+# because the image's binaries are the same on every start, and the runtime
+# `find /` that used to do it walked every mount too — the home volume, the
+# workspace and the container-mounts trees, over a million files on a full
+# setup. -xdev keeps the build's own /proc and /sys out of it.
+#
+# Keep this the LAST RUN: a package installed after it brings its setuid bits
+# back with it.
+RUN usermod -s /usr/sbin/nologin root \
+  && passwd -l root \
+  && find / -xdev \( -perm -4000 -o -perm -2000 \) -type f ! -name gosu \
+       -exec chmod a-s {} +
+
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
 WORKDIR /workspace

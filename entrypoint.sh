@@ -17,19 +17,41 @@ chown "$CLAUDE_UID:$CLAUDE_GID" "$CLAUDE_HOME"
 # not 1000). Every such directory is unwritable for the claude user, and the
 # failures land far from the cause — a compiler dying with
 # "mkdir /home/claude/.cache/...: permission denied", npm refusing to touch
-# ~/.npm — so repair the whole tree on every start rather than one directory at
+# ~/.npm — so repair the whole tree rather than one directory at
 # a time.
+#
+# The full walk is done once per volume, not on every start: the volume holds
+# every cache the agents ever filled (uv, npm, Go modules, ...), half a million
+# files and growing, and stat'ing all of them took seconds warm and over a
+# minute with a cold inode cache. Once the tree has been swept, nothing can put
+# a wrongly owned file deep inside it again — the agent runs as claude and
+# cannot create root-owned files — except the runtime creating mount points
+# (.claude, .codex, .config/gh), which sit at most two levels down. So later
+# starts check only that far. The stamp records the UID:GID it swept for, so a
+# change of either sweeps again; deleting the stamp forces a full pass.
 #
 # The host bind mounts are pruned: .claude and .codex belong to the host user
 # and are handled individually below, .config/gh is mounted read-only, and
 # recursing into any of them would be slow and would rewrite host-side
 # ownership. -exec chown -h keeps symlinks from being followed out of the home
 # directory.
-find "$CLAUDE_HOME" -mindepth 1 \
-  \( -path "$CLAUDE_HOME/.claude" -o -path "$CLAUDE_HOME/.codex" \
-     -o -path "$CLAUDE_HOME/.config/gh" \) -prune -o \
-  \( ! -user "$CLAUDE_UID" -o ! -group "$CLAUDE_GID" \) \
-  -exec chown -h "$CLAUDE_UID:$CLAUDE_GID" {} + 2>/dev/null || true
+SWEEP_STAMP="$CLAUDE_HOME/.docker-claude-ownership"
+SWEEP_KEY="v1 $CLAUDE_UID:$CLAUDE_GID"
+if [ "$(cat "$SWEEP_STAMP" 2>/dev/null)" = "$SWEEP_KEY" ]; then
+  _sweep_depth=(-maxdepth 2)
+else
+  _sweep_depth=()
+fi
+if find "$CLAUDE_HOME" -mindepth 1 ${_sweep_depth[@]+"${_sweep_depth[@]}"} \
+     \( -path "$CLAUDE_HOME/.claude" -o -path "$CLAUDE_HOME/.codex" \
+        -o -path "$CLAUDE_HOME/.config/gh" \) -prune -o \
+     \( ! -user "$CLAUDE_UID" -o ! -group "$CLAUDE_GID" \) \
+     -exec chown -h "$CLAUDE_UID:$CLAUDE_GID" {} + 2>/dev/null \
+   && [ ${#_sweep_depth[@]} -eq 0 ]; then
+  # Only a full pass that succeeded earns the stamp: without CAP_CHOWN the
+  # chown fails, and the next start must try the whole tree again.
+  echo "$SWEEP_KEY" > "$SWEEP_STAMP" 2>/dev/null || true
+fi
 
 # Git identity and credentials. GIT_ACCESS (set by the run script) gates whether
 # the host's SSH keys and gitconfig reach the container. When it's off we also
@@ -123,8 +145,11 @@ if [ -d /tmp/.host-opencode ]; then
   chown -R "$CLAUDE_UID:$CLAUDE_GID" "$OPENCODE_CFG"
 fi
 
-# Ensure GitHub host key is trusted for SSH operations (only when git access is on)
-if [ "$GIT_ACCESS" = true ]; then
+# Ensure GitHub host key is trusted for SSH operations (only when git access is
+# on). The keyscan is a network round trip, so it runs only when the known_hosts
+# copied from the host lacks github.com — usually it has it already.
+if [ "$GIT_ACCESS" = true ] && [ -d "$CLAUDE_HOME/.ssh" ] \
+   && ! ssh-keygen -F github.com -f "$CLAUDE_HOME/.ssh/known_hosts" &>/dev/null; then
   gosu "$CLAUDE_USER" ssh-keyscan github.com >> "$CLAUDE_HOME/.ssh/known_hosts" 2>/dev/null || true
   chown "$CLAUDE_UID:$CLAUDE_GID" "$CLAUDE_HOME/.ssh/known_hosts" 2>/dev/null || true
 fi
@@ -198,12 +223,12 @@ chmod 644 /workspace/CLAUDE.md /workspace/AGENTS.md
 gosu "$CLAUDE_USER" git config --global --unset commit.gpgsign 2>/dev/null || true
 gosu "$CLAUDE_USER" git config --global --unset user.signingkey 2>/dev/null || true
 
-# Harden: lock root account and strip setuid/setgid bits from all binaries
-# except gosu itself (needed for the final exec). After gosu execs as claude,
-# no root process remains, and the claude user has no path to escalate.
-usermod -s /usr/sbin/nologin root
-passwd -l root 2>/dev/null
-find / -path /proc -prune -o -path /sys -prune -o \( -perm -4000 -o -perm -2000 \) -type f ! -name gosu -exec chmod a-s {} + 2>/dev/null || true
+# The root account is locked and setuid/setgid bits are stripped in the image
+# itself (the last RUN of the Containerfile), so after gosu execs as claude, no
+# root process remains and the claude user has no path to escalate. That used
+# to happen here, as a `find /` on every start — which also walked the home
+# volume, the workspace and every container-mounts tree, hundreds of thousands
+# of files, to fix the same fourteen binaries of the image each time.
 
 # Launch the requested agent. The run scripts set CONTAINER_AGENT to select
 # which CLI to exec; all of them run with their sandbox/approval gates disabled
