@@ -110,7 +110,7 @@ say "Python: playwright, selenium, pytest, ruff, yt-dlp, OCR + vision + voice"
 # Beyond the test/browser tools, this holds the OCR, image-matching and
 # speaker-recognition stack (RapidOCR, numpy/Pillow, torch + speechbrain +
 # silero-vad) plus yt-dlp. Projects that need these call `python3` and expect
-# the imports to resolve (a project's dev-container gate may).
+# the imports to resolve.
 # Before this they lived in ~/.local on the home volume: invisible to a fresh
 # volume, and lost whenever the volume was rebuilt.
 #
